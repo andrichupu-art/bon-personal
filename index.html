@@ -1546,19 +1546,21 @@ async function saveBon() {
     let session = findActiveSessionForVendor(vendorNama);
     if (session) {
       // AKUMULASI: sesi masih aktif (belum lunas) -> gabungkan transaksi baru ke sesi yang sama
-      session.items = (session.items || []).concat(newItemsWithDate);
+      session.items = mergeSessionItems((session.items || []).concat(newItemsWithDate), tanggal);
+      session.total = session.items.reduce(function (sum, it) { return sum + (it.subtotal || 0); }, 0);
       session.dp = (session.dp || 0) + dp;
       session.pinjaman = (session.pinjaman || 0) + pinjaman;
-      session.total = (session.total || 0) + newSubtotal;
       session.sisa = (session.sisa || 0) + newSubtotal + pinjaman - dp;
       session.lastUpdate = new Date().toISOString();
       showNotification('Bon ditambahkan ke sesi berjalan ' + vendorNama, 'success');
     } else {
       // Sesi sebelumnya sudah lunas atau belum ada -> buat sesi baru
+      const mergedNewItems = mergeSessionItems(newItemsWithDate, tanggal);
+      const mergedNewSubtotal = mergedNewItems.reduce(function (sum, it) { return sum + (it.subtotal || 0); }, 0);
       session = {
         id: uid(), vendor: vendorNama, tanggal: tanggal, openedDate: tanggal,
-        items: newItemsWithDate, total: newSubtotal, dp: dp, pinjaman: pinjaman,
-        sisa: newSubtotal + pinjaman - dp, status: 'active', payments: [],
+        items: mergedNewItems, total: mergedNewSubtotal, dp: dp, pinjaman: pinjaman,
+        sisa: mergedNewSubtotal + pinjaman - dp, status: 'active', payments: [],
         lastUpdate: new Date().toISOString()
       };
       sessions.unshift(session);
@@ -1662,25 +1664,58 @@ function renderRekap() {
   document.getElementById('loadMoreBtn').style.display = (filtered.length > visible.length) ? 'block' : 'none';
 }
 
+function mergeSessionItems(items, fallbackDate) {
+  const merged = [];
+  const indexByKey = {};
+  (items || []).forEach(function (it) {
+    const nama = String(it.nama || '').trim().replace(/\s+/g, ' ');
+    const normalizedNama = nama.toLowerCase();
+    const tanggal = String(it.tanggal || fallbackDate || '').slice(0, 10);
+    const key = normalizedNama + '|' + tanggal;
+
+    if (indexByKey[key] === undefined) {
+      indexByKey[key] = merged.length;
+      merged.push({
+        nama: nama,
+        qty: Number(it.qty) || 0,
+        satuan: it.satuan || 'Pcs',
+        harga: Number(it.harga) || 0,
+        subtotal: Math.round(Number(it.subtotal) || (Number(it.qty) || 0) * (Number(it.harga) || 0)),
+        tanggal: tanggal
+      });
+      return;
+    }
+
+    const current = merged[indexByKey[key]];
+    current.qty += Number(it.qty) || 0;
+    current.subtotal += Math.round(Number(it.subtotal) || (Number(it.qty) || 0) * (Number(it.harga) || 0));
+    current.harga = current.qty > 0 ? Math.round(current.subtotal / current.qty) : 0;
+  });
+  return merged;
+}
+
 function sessionCardHTML(session, compact) {
   const isLunas = session.status === 'lunas';
   const paid = (session.payments || []).reduce(function (s, p) { return s + p.amount; }, 0);
   const remaining = Math.max(0, session.sisa - paid);
 
+  // Gabungkan item dengan nama yang sama pada tanggal yang sama.
+  const mergedItems = mergeSessionItems(session.items, session.tanggal);
+
   // group items by tanggal to show accumulation batches
   const batches = {};
   const order = [];
-  (session.items || []).forEach(function (it) {
+  mergedItems.forEach(function (it) {
     const key = it.tanggal || session.tanggal;
     if (!batches[key]) { batches[key] = []; order.push(key); }
     batches[key].push(it);
   });
   let itemsHtml = '';
   if (compact) {
-    itemsHtml = (session.items || []).slice(0, 2).map(function (it) {
+    itemsHtml = mergedItems.slice(0, 2).map(function (it) {
       return '<div class="session-item"><div><div class="item-name">' + escapeHtml(it.nama) + '</div><div class="item-qty">' + it.qty + ' ' + (it.satuan || 'Pcs') + ' &times; ' + formatRupiah(it.harga) + '</div></div><div class="item-price">' + formatRupiah(it.subtotal) + '</div></div>';
     }).join('');
-    if ((session.items || []).length > 2) itemsHtml += '<div style="text-align:center;font-size:11px;color:var(--ink-soft);padding-top:6px;">+' + (session.items.length - 2) + ' item lainnya</div>';
+    if (mergedItems.length > 2) itemsHtml += '<div style="text-align:center;font-size:11px;color:var(--ink-soft);padding-top:6px;">+' + (mergedItems.length - 2) + ' item lainnya</div>';
   } else {
     itemsHtml = order.map(function (key) {
       const rows = batches[key].map(function (it) {
@@ -1933,7 +1968,8 @@ async function downloadBon(sessionId) {
   const rek = getRekening();
   preview.style.cssText = 'position:absolute;left:-9999px;top:0;width:360px;background:#fff;';
 
-  const itemsHtml = (session.items || []).map(function (item) {
+  const mergedDownloadItems = mergeSessionItems(session.items, session.tanggal);
+  const itemsHtml = mergedDownloadItems.map(function (item) {
     return '<tr>' +
       '<td style="padding:7px 5px;font-size:9.5px;line-height:1.3;color:#22304A;font-weight:600;border-bottom:1px solid #eee;">' + escapeHtml(item.nama) + '</td>' +
       '<td style="padding:7px 4px;font-size:9px;text-align:center;color:#888;border-bottom:1px solid #eee;white-space:nowrap;">' + item.qty + ' ' + (item.satuan || '') + '</td>' +
